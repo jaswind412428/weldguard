@@ -67,6 +67,8 @@ def main() -> None:
     parser.add_argument("--include-class-agnostic", action="store_true",
                         help="Add one overall localization row that ignores defect class")
     parser.add_argument("--output", type=Path, help="Optional CSV summary path")
+    parser.add_argument("--precision-recall-only", action="store_true",
+                        help="Omit F1 from the printed and CSV results")
     parser.add_argument("--localization-only", action="store_true",
                         help="Report only the class-agnostic localization row")
     args = parser.parse_args()
@@ -113,9 +115,13 @@ def main() -> None:
                 total = [a + b for a, b in zip(total, counts)]
             row = {"model": model, "source": str(source), "images": len(records), "class": category,
                    "iou": args.iou, **scores(*total)}
+            f1_text = f" F1={row['f1']:.3f}"
+            if args.precision_recall_only:
+                del row["f1"]
+                f1_text = ""
             rows.append(row)
             print(f"{category:15} TP={row['tp']:4} FP={row['fp']:4} FN={row['fn']:4} "
-                  f"P={row['precision']:.3f} R={row['recall']:.3f} F1={row['f1']:.3f}")
+                  f"P={row['precision']:.3f} R={row['recall']:.3f}{f1_text}")
 
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

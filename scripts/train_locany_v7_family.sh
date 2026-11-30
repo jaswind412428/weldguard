@@ -7,24 +7,31 @@ case "$variant" in
   v7)   steps=653;  interval=100; run_name=V7_P04_XY ;;
   v7-g) steps=653;  interval=100; run_name=V7_G_GT_boxed_reference ;;
   v7-n) steps=2612; interval=400; run_name=V7_N_official_visual_prompt ;;
-  *) echo 'Usage: bash scripts/train_locany_v7_family.sh v7|v7-g|v7-n' >&2; exit 2 ;;
+  v7-g-811) steps=818; interval=100; run_name=V7_G_811_P04_XY ;;
+  *) echo 'Usage: bash scripts/train_locany_v7_family.sh v7|v7-g|v7-n|v7-g-811' >&2; exit 2 ;;
 esac
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 source "$repo/.venv-vlm/bin/activate"
 cd "$repo"
 
-if [[ ! -f datasets/derived/locany_v6_xy_p04/train_full.jsonl ]]; then
-  if [[ ! -f datasets/derived/locany_v5_p04/train_full.jsonl ]]; then
-    python scripts/prepare_locany_v5_p04.py
-  fi
-  python scripts/prepare_locany_v6_xy.py
-fi
+preflight_variant="$variant"
 data="$repo/datasets/derived/locany_v7/$variant"
-if [[ "$variant" == "v7-n" || ! -f "$data/manifest.json" ]]; then
-  python scripts/prepare_locany_v7_family.py --variant "$variant"
+if [[ "$variant" == v7-g-811 ]]; then
+  data="$repo/datasets/derived/locany_v7_g_811/v7-g"
+  preflight_variant=v7-g
+else
+  if [[ ! -f datasets/derived/locany_v6_xy_p04/train_full.jsonl ]]; then
+    if [[ ! -f datasets/derived/locany_v5_p04/train_full.jsonl ]]; then
+      python scripts/prepare_locany_v5_p04.py
+    fi
+    python scripts/prepare_locany_v6_xy.py
+  fi
+  if [[ "$variant" == "v7-n" || ! -f "$data/manifest.json" ]]; then
+    python scripts/prepare_locany_v7_family.py --variant "$variant"
+  fi
 fi
-[[ -f "$data/train_recipe.json" && -f "$data/val_recipe.json" ]] || {
+[[ -f "$data/train_recipe.json" && -f "$data/val_recipe.json" && -f "$data/manifest.json" ]] || {
   echo "Missing V7 recipes: $data" >&2; exit 1;
 }
 output="$repo/runs/vlm/locany_${variant//-/_}_p04_xy"
@@ -36,9 +43,9 @@ fi
 cd "$repo/eagle-vlm/Embodied"
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 python "$repo/scripts/make_locany_v7_eval_trainer.py" --show-hash
-python "$repo/scripts/preflight_locany_v7.py" --variant "$variant" \
+python "$repo/scripts/preflight_locany_v7.py" --variant "$preflight_variant" \
   --recipe "$data/train_recipe.json" --max-tokens 2048
-python "$repo/scripts/preflight_locany_v7.py" --variant "$variant" \
+python "$repo/scripts/preflight_locany_v7.py" --variant "$preflight_variant" \
   --recipe "$data/val_recipe.json" --max-tokens 2048
 
 mkdir -p "$output"

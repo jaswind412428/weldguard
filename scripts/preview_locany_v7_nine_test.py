@@ -27,6 +27,7 @@ SPLIT = ROOT / "test"
 MODELS = {
     "v7": REPO / "runs/vlm/locany_v7_p04_xy",
     "v7-g": REPO / "runs/vlm/locany_v7_g_p04_xy",
+    "v7-g-811": REPO / "runs/vlm/locany_v7_g_811_p04_xy",
     "v7-g-control": REPO / "runs/vlm/v7_g_pore_balance/control",
     "v7-g-pore2x": REPO / "runs/vlm/v7_g_pore_balance/pore2x",
     "v7-n": REPO / "runs/vlm/locany_v7_n_p04_xy",
@@ -137,6 +138,8 @@ def main() -> None:
     parser.add_argument("--mode", choices=("none", "gt", "visual"), required=True)
     parser.add_argument("--prompt-version", choices=("P04", "P09", "P10"), default="P04")
     parser.add_argument("--split", choices=("test", "val"), default="test")
+    parser.add_argument("--resplit-manifest", type=Path,
+                        help="Use the fixed V7-G 80/10/10 test subset and its original GT references")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--render-count", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=512)
@@ -147,6 +150,14 @@ def main() -> None:
     parser.add_argument("--generation-mode", choices=("slow", "hybrid", "fast"), default="slow")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    resplit = None
+    if args.resplit_manifest:
+        if (args.variant not in ("v7-g", "v7-g-811") or args.split != "test" or
+                args.mode != "gt" or args.prompt_version != "P04" or args.seed != 42):
+            parser.error("The resplit uses V7-G or V7-G-811, test, GT, P04 and seed 42")
+        resplit = json.loads(args.resplit_manifest.read_text(encoding="utf-8"))
+    elif args.variant == "v7-g-811":
+        parser.error("V7-G-811 requires --resplit-manifest")
     whole_image = args.variant == "v8-n2-whole"
     if whole_image and (args.prompt_version != "P10" or args.mode not in ("none", "gt")):
         parser.error("V8-N2 whole-image evaluation uses P10 with none or gt mode")
@@ -158,6 +169,15 @@ def main() -> None:
             parser.error(f"Training run is incomplete: missing {model_path / name}")
     split = SPLIT if args.split == "test" else ROOT / "fold0/val"
     images = selected_images(split, 205 if args.split == "test" else 164)
+    if resplit is not None:
+        targets = set(resplit["splits"]["test"])
+        images = [path for path in images if path.relative_to(ROOT).as_posix() in targets]
+        if len(targets) != 102 or len(images) != len(targets):
+            raise ValueError("Resplit test must contain 102 distinct images from the prior holdout")
+        if args.variant == "v7-g-811":
+            training_manifest = json.loads((model_path / "data_manifest.json").read_text(encoding="utf-8"))
+            if resplit != training_manifest:
+                raise ValueError("Training and inference split manifests differ")
     prompt_path = REPO / {
         "P04": "prompts/locany_p04_balanced.txt",
         "P09": "prompts/locany_p09_inference.json",
@@ -186,6 +206,16 @@ def main() -> None:
         if args.mode == "gt":
             fixed_reference = load_fixed_gt_reference(manifest)
     gt_refs = load_gt_references(args.variant.split("-")[0]) if args.mode == "gt" and not whole_image else None
+    if resplit is not None:
+        prompt_bytes = prompt_path.read_text(encoding="utf-8").encode("utf-8")
+        if hashlib.sha256(prompt_bytes).hexdigest() != resplit["prompt_sha256"]:
+            raise ValueError("P04 changed since the resplit was prepared")
+        train_paths = set(resplit["splits"]["train"])
+        for path in images:
+            target = path.relative_to(ROOT).as_posix()
+            ref = choose_gt_reference(gt_refs, target, args.seed)["source_image"]
+            if ref not in train_paths or ref != resplit["test_references"][target]:
+                raise ValueError(f"GT reference is not the preserved training example for {target}")
     crop_refs = load_crop_references() if args.mode == "visual" else None
     settings = {"mode": args.generation_mode, "temperature": args.temperature,
                 "top_p": args.top_p, "repetition_penalty": args.repetition_penalty,
@@ -207,6 +237,8 @@ def main() -> None:
     if whole_image:
         metadata["training_state_sha256"] = digest(model_path / "trainer_state.json")
         metadata["fixed_reference"] = fixed_reference
+    if resplit is not None:
+        metadata["resplit_manifest_sha256"] = digest(args.resplit_manifest)
     if metadata_path.is_file() and json.loads(metadata_path.read_text(encoding="utf-8")) != metadata:
         raise ValueError(f"Run metadata changed; refusing to append to {record_path}")
     metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
