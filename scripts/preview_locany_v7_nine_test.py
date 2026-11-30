@@ -154,10 +154,10 @@ def main() -> None:
     if args.resplit_manifest:
         if (args.variant not in ("v7-g", "v7-g-811") or args.split != "test" or
                 args.mode != "gt" or args.prompt_version != "P04" or args.seed != 42):
-            parser.error("The resplit uses V7-G or V7-G-811, test, GT, P04 and seed 42")
+            parser.error("The resplit uses V7-G or V7-G2, test, GT, P04 and seed 42")
         resplit = json.loads(args.resplit_manifest.read_text(encoding="utf-8"))
     elif args.variant == "v7-g-811":
-        parser.error("V7-G-811 requires --resplit-manifest")
+        parser.error("V7-G2 requires --resplit-manifest")
     whole_image = args.variant == "v8-n2-whole"
     if whole_image and (args.prompt_version != "P10" or args.mode not in ("none", "gt")):
         parser.error("V8-N2 whole-image evaluation uses P10 with none or gt mode")
@@ -221,7 +221,10 @@ def main() -> None:
                 "top_p": args.top_p, "repetition_penalty": args.repetition_penalty,
                 "max_new_tokens": args.max_new_tokens, "max_input_tokens": args.max_input_tokens,
                 "seed": args.seed, "queries_per_image": 4 if args.mode == "visual" else 1}
-    model_name = "V8-N2 (whole-image)" if whole_image else args.variant.upper()
+    model_name = {
+        "v7-g-811": "V7-G2",
+        "v8-n2-whole": "V8-N2 (whole-image)",
+    }.get(args.variant, args.variant.upper())
     label = f"{model_name} / {args.mode} / {args.prompt_version}"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)

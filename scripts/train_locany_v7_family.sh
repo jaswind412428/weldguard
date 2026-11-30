@@ -7,7 +7,7 @@ case "$variant" in
   v7)   steps=653;  interval=100; run_name=V7_P04_XY ;;
   v7-g) steps=653;  interval=100; run_name=V7_G_GT_boxed_reference ;;
   v7-n) steps=2612; interval=400; run_name=V7_N_official_visual_prompt ;;
-  v7-g-811) steps=818; interval=100; run_name=V7_G_811_P04_XY ;;
+  v7-g-811) steps=818; interval=100; run_name=V7-G2 ;;
   *) echo 'Usage: bash scripts/train_locany_v7_family.sh v7|v7-g|v7-n|v7-g-811' >&2; exit 2 ;;
 esac
 

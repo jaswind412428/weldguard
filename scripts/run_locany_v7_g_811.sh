@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare, retrain and compare both V7-G models on the same untouched 102 images.
+# Prepare V7-G2 and compare it with V7-G on the same untouched 102 images.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo"
@@ -136,7 +136,7 @@ path = Path(sys.argv[1])
 with path.open(encoding="utf-8", newline="") as stream:
     rows = list(csv.DictReader(stream))
 old = {row["class"]: row for row in rows if row["model"] == "V7-G / gt / P04"}
-new = {row["class"]: row for row in rows if row["model"] == "V7-G-811 / gt / P04"}
+new = {row["class"]: row for row in rows if row["model"] == "V7-G2 / gt / P04"}
 if not old or old.keys() != new.keys():
     raise SystemExit("Missing A/B result rows")
 with path.with_name("delta.csv").open("w", encoding="utf-8", newline="") as stream:

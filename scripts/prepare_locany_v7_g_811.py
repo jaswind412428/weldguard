@@ -1,4 +1,4 @@
-"""Prepare a reproducible 80/10/10 V7-G split of LoHi-WELD high resolution."""
+"""Prepare the reproducible 80/10/10 LoHi-WELD high resolution split for V7-G2."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def build_manifest(rows: dict[str, dict], reference_order: list[dict]) -> dict:
     fingerprints = {path: [data["pixel_sha256"], data["label_sha256"]] for path, data in rows.items()}
     dataset_digest = hashlib.sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest()
     return {
-        "variant": "V7-G-811",
+        "variant": "V7-G2",
         "dataset": "LoHi-WELD high resolution",
         "seed": SPLIT_SEED,
         "prompt": "P04 + image size",
