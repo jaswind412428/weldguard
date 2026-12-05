@@ -27,6 +27,8 @@ flock -n 9 || { echo 'A V9 job is already running in this clone.' >&2; exit 1; }
 export PYTHONUNBUFFERED=1
 if (( ${#variants[@]} )); then
   [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo 'V9_MAX_TOKENS must be a positive integer.' >&2; exit 2; }
+  # Reduce activations when combining rows without rejecting longer single samples.
+  pack_limit=$(( limit < 2048 ? limit : 2048 ))
   [[ -f "$eagle/deepspeed_configs/zero_stage2_config.json" ]] || {
     echo "Existing LocateAnything checkout not found: $eagle" >&2; exit 1;
   }
@@ -75,7 +77,7 @@ for variant in "${variants[@]}"; do
       --recipe "$recipes/val_recipe.json" --max-tokens "$limit" --model "$model" 2>&1 | tee -a "$output/preflight.log"
     cp "$data/summary.json" "$output/data_summary.json"
     export WELDGUARD_V7_VAL_RECIPE="$recipes/val_recipe.json"
-    echo "Training ${variant^^}: $steps scheduled updates, validation every $interval steps" | tee -a "$output/train.log"
+    echo "Training ${variant^^}: $steps scheduled updates, validation every $interval steps, pack target $pack_limit, gradient checkpointing enabled" | tee -a "$output/train.log"
     LAUNCHER=pytorch "$python" -m torch.distributed.run --standalone --nproc_per_node=1 \
       "$repo/scripts/train_locany_v9_worker.py" \
       --model_name_or_path "$model" --meta_path "$recipes/train_recipe.json" \
@@ -91,8 +93,8 @@ for variant in "${variants[@]}"; do
       --load_best_model_at_end True --metric_for_best_model eval_loss --greater_is_better False \
       --prediction_loss_only True --eval_accumulation_steps 1 --logging_steps 10 --remove_unused_columns False \
       --bf16 True --fp16 False --seed 42 --dataloader_num_workers 0 --group_by_length False \
-      --gradient_checkpointing False --grad_checkpoint False --max_seq_length "$limit" \
-      --max_num_tokens_per_sample "$limit" --max_num_tokens "$limit" --packing_buffer_size 4 --do_train True \
+      --gradient_checkpointing False --grad_checkpoint True --max_seq_length "$limit" \
+      --max_num_tokens_per_sample "$limit" --max_num_tokens "$pack_limit" --packing_buffer_size 4 --do_train True \
       --deepspeed deepspeed_configs/zero_stage2_config.json --report_to none --run_name "${variant^^}" \
       2>&1 | tee -a "$output/train.log"
   fi
