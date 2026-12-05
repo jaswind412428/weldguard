@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Prepare HWD on the GPU host and train the three V9 variants sequentially.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo"
+case "${1:-all}" in
+  all) variants=(v9 v9-g v9-n) ;;
+  v9|v9-g|v9-n) variants=("$1") ;;
+  --prepare-only) variants=() ;;
+  *) echo 'Usage: bash scripts/run_locany_v9_hwd.sh [all|v9|v9-g|v9-n|--prepare-only]' >&2; exit 2 ;;
+esac
+python="${V9_PYTHON:-$repo/.venv-vlm/bin/python}"
+data="$repo/datasets/v9/hwd_811"
+eagle="$repo/eagle-vlm/Embodied"
+model="${V9_MODEL_PATH:-nvidia/LocateAnything-3B}"
+limit="${V9_MAX_TOKENS:-4096}"
+
+[[ -x "$python" ]] || { echo "VLM Python not found: $python" >&2; exit 1; }
+mkdir -p "$repo/datasets/v9"
+exec 9>"$repo/datasets/v9/single_run.lock"
+flock -n 9 || { echo 'A V9 job is already running in this clone.' >&2; exit 1; }
+export PYTHONUNBUFFERED=1
+if (( ${#variants[@]} )); then
+  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo 'V9_MAX_TOKENS must be a positive integer.' >&2; exit 2; }
+  [[ -f "$eagle/deepspeed_configs/zero_stage2_config.json" ]] || {
+    echo "Existing LocateAnything checkout not found: $eagle" >&2; exit 1;
+  }
+  "$python" -c 'import torch; assert torch.cuda.is_available(), "CUDA unavailable"; print(torch.cuda.get_device_name(0))'
+fi
+"$python" scripts/prepare_locany_v9_hwd.py
+if (( ! ${#variants[@]} )); then
+  exit 0
+fi
+
+cd "$eagle"
+export PYTHONPATH="$eagle${PYTHONPATH:+:$PYTHONPATH}"
+"$python" "$repo/scripts/make_locany_v7_eval_trainer.py" --show-hash
+
+for variant in "${variants[@]}"; do
+  recipes="$data/$variant"
+  output="$repo/runs/vlm/locany_hwd_$variant"
+  if [[ -f "$output/done.txt" && -f "$output/loss_summary.json" ]]; then
+    echo "Already completed: $output"
+    continue
+  fi
+  if [[ ! -f "$output/done.txt" ]]; then
+    mkdir -p "$output"
+    steps="$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["recipes"][sys.argv[2]]["train"]["rows"])' "$data/summary.json" "$variant")"
+    interval=$(( (steps + 2) / 3 ))
+    "$python" "$repo/scripts/preflight_locany_v7.py" --variant "$variant" \
+      --recipe "$recipes/train_recipe.json" --max-tokens "$limit" --model "$model" 2>&1 | tee -a "$output/preflight.log"
+    "$python" "$repo/scripts/preflight_locany_v7.py" --variant "$variant" \
+      --recipe "$recipes/val_recipe.json" --max-tokens "$limit" --model "$model" 2>&1 | tee -a "$output/preflight.log"
+    cp "$data/summary.json" "$output/data_summary.json"
+    export WELDGUARD_V7_VAL_RECIPE="$recipes/val_recipe.json"
+    echo "Training ${variant^^}: $steps scheduled updates, validation every $interval steps" | tee -a "$output/train.log"
+    LAUNCHER=pytorch "$python" -m torch.distributed.run --standalone --nproc_per_node=1 \
+      eaglevl/train/locany_v7_eval_stream.py \
+      --model_name_or_path "$model" --meta_path "$recipes/train_recipe.json" \
+      --output_dir "$output" --overwrite_output_dir False \
+      --max_steps "$steps" --num_train_epochs 1 --block_size 4 --causal_attn False --attn_implementation sdpa \
+      --freeze_llm True --freeze_backbone True --freeze_mlp False --use_llm_lora 8 --use_backbone_lora 0 \
+      --vision_select_layer -1 --per_device_train_batch_size 1 --per_device_eval_batch_size 1 \
+      --gradient_accumulation_steps 1 --learning_rate 5e-5 --lr_scheduler_type linear \
+      --warmup_steps 0 --warmup_ratio 0 --weight_decay 0 --max_grad_norm 1 \
+      --optim adamw_torch_fused --adam_beta1 0.9 --adam_beta2 0.999 --adam_epsilon 1e-8 \
+      --save_strategy steps --save_steps "$interval" --save_total_limit 3 \
+      --eval_strategy steps --eval_steps "$interval" --do_eval True \
+      --load_best_model_at_end True --metric_for_best_model eval_loss --greater_is_better False \
+      --prediction_loss_only True --eval_accumulation_steps 1 --logging_steps 10 --remove_unused_columns False \
+      --bf16 True --fp16 False --seed 42 --dataloader_num_workers 0 --group_by_length False \
+      --gradient_checkpointing False --grad_checkpoint False --max_seq_length "$limit" \
+      --max_num_tokens_per_sample "$limit" --max_num_tokens "$limit" --packing_buffer_size 4 --do_train True \
+      --deepspeed deepspeed_configs/zero_stage2_config.json --report_to none --run_name "${variant^^}" \
+      2>&1 | tee -a "$output/train.log"
+  fi
+  "$python" "$repo/scripts/summarize_locany_v7_loss.py" --run "$output"
+done

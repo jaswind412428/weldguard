@@ -1,4 +1,4 @@
-"""Fail before V7/V8 training if samples are truncated or visual conversion is wrong."""
+"""Fail before training if samples are truncated or visual conversion is wrong."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from eaglevl.utils.locany.processing_locateanything import LocateAnythingProcess
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
-    parser.add_argument("--variant", choices=("v7", "v7-g", "v7-n", "v8", "v8-g", "v8-n", "v8-n2-whole"), required=True)
+    parser.add_argument("--variant", choices=("v7", "v7-g", "v7-n", "v8", "v8-g", "v8-n", "v8-n2-whole",
+                                             "v9", "v9-g", "v9-n"), required=True)
     parser.add_argument("--model", default="nvidia/LocateAnything-3B")
     parser.add_argument("--max-tokens", type=int, default=2048)
     args = parser.parse_args()
@@ -25,12 +26,16 @@ def main() -> None:
         raise ValueError("Expected exactly one recipe entry")
     meta = next(iter(recipe.values()))
     rows = [json.loads(line) for line in Path(meta["annotation"]).read_text(encoding="utf-8").splitlines() if line]
+    if not rows:
+        raise ValueError("Preflight recipe has no samples")
     processor = LocateAnythingProcessor.from_pretrained(args.model, trust_remote_code=True)
     dataset = LazySupervisedDatasetMTP("v7_preflight", meta, processor, block_size=4)
     counts = Counter()
     longest = (0, "")
     oversize = []
     for index, row in enumerate(rows):
+        media = row.get("image") or row.get("image_list")
+        listed_images = len(media) if isinstance(media, list) else 1
         messages = process_multimodal_sample(row, str(meta["root"]), dataset.max_frames,
                                              dataset.target_fps, dataset.video_total_pixels,
                                              visual_prompt=bool(meta.get("visual_prompt", False)))
@@ -39,14 +44,15 @@ def main() -> None:
         image_count = 0 if images is None else len(images)
         counts[image_count] += 1
         if args.variant == "v8-n2-whole":
-            expected = len(row["image"]) if isinstance(row["image"], list) else 1
+            expected = listed_images
             if expected not in (1, 2):
                 raise ValueError(f"Row {index}: expected one target and at most one reference")
         else:
             expected = 2 if args.variant.endswith("-g") else 1
-        if not args.variant.endswith("-n") and image_count != expected:
-            raise ValueError(f"Row {index}: expected {expected} images, got {image_count}")
-        if args.variant.endswith("-n"):
+        if args.variant == "v9-n" and not meta.get("visual_prompt"):
+            if image_count != 2 or listed_images != 2:
+                raise ValueError(f"Row {index}: V9-N validation needs an explicit training-set crop")
+        elif args.variant.endswith("-n"):
             positive = "<box><" in row["conversations"][1]["value"]
             expected = 2 if positive else 1
             if image_count != expected:
@@ -54,6 +60,8 @@ def main() -> None:
                     f"Row {index}: visual conversion expected {expected} images "
                     f"but got {image_count}; prompt={row['conversations'][0]['value'][:180]!r}"
                 )
+        elif image_count != expected:
+            raise ValueError(f"Row {index}: expected {expected} images, got {image_count}")
         if images is not None:
             images = [apply_resize_augmentation(img, data_augment=False, min_long_edge=640,
                                                 max_long_edge=2560, augment_prob=0.5)
@@ -74,7 +82,7 @@ def main() -> None:
     print(f"Checked {len(rows)} samples, image counts={dict(counts)}, longest={longest}")
     if args.variant == "v8-n2-whole" and (counts[1] == 0 or counts[1] != counts[2]):
         raise ValueError(f"Expected equal counts of one-image and two-image rows: {counts}")
-    if args.variant.endswith("-n"):
+    if args.variant.endswith("-n") and (args.variant != "v9-n" or meta.get("visual_prompt")):
         # The official converter should make positive class queries two-image
         # samples and keep absent classes as one-image text queries.
         if counts[1] == 0 or counts[2] == 0:
