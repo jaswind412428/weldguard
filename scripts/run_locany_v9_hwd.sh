@@ -17,6 +17,10 @@ model="${V9_MODEL_PATH:-nvidia/LocateAnything-3B}"
 limit="${V9_MAX_TOKENS:-4096}"
 
 [[ -x "$python" ]] || { echo "VLM Python not found: $python" >&2; exit 1; }
+python_bin="$(cd "$(dirname "$python")" && pwd)"
+python="$python_bin/$(basename "$python")"
+# DeepSpeed's JIT launches Ninja by name, even when Python is invoked by path.
+export PATH="$python_bin:$PATH"
 mkdir -p "$repo/datasets/v9"
 exec 9>"$repo/datasets/v9/single_run.lock"
 flock -n 9 || { echo 'A V9 job is already running in this clone.' >&2; exit 1; }
@@ -26,7 +30,24 @@ if (( ${#variants[@]} )); then
   [[ -f "$eagle/deepspeed_configs/zero_stage2_config.json" ]] || {
     echo "Existing LocateAnything checkout not found: $eagle" >&2; exit 1;
   }
-  "$python" -c 'import torch; assert torch.cuda.is_available(), "CUDA unavailable"; print(torch.cuda.get_device_name(0))'
+  "$python" - <<'PY'
+import sys
+from importlib.util import find_spec
+
+import torch
+
+if not torch.cuda.is_available():
+    sys.exit("CUDA unavailable")
+print(torch.cuda.get_device_name(0))
+
+from deepspeed.accelerator import get_accelerator
+from deepspeed.git_version_info import accelerator_name, installed_ops
+from torch.utils.cpp_extension import is_ninja_available
+
+prebuilt = installed_ops.get("fused_adam", False) and accelerator_name == get_accelerator()._name
+if not prebuilt and (find_spec("ninja") is None or not is_ninja_available()):
+    sys.exit(f"DeepSpeed needs an accessible Ninja for FusedAdam. Run: {sys.executable} -m pip install ninja")
+PY
 fi
 "$python" scripts/prepare_locany_v9_hwd.py
 if (( ! ${#variants[@]} )); then
