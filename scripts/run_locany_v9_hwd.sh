@@ -77,7 +77,7 @@ for variant in "${variants[@]}"; do
     export WELDGUARD_V7_VAL_RECIPE="$recipes/val_recipe.json"
     echo "Training ${variant^^}: $steps scheduled updates, validation every $interval steps" | tee -a "$output/train.log"
     LAUNCHER=pytorch "$python" -m torch.distributed.run --standalone --nproc_per_node=1 \
-      eaglevl/train/locany_v7_eval_stream.py \
+      "$repo/scripts/train_locany_v9_worker.py" \
       --model_name_or_path "$model" --meta_path "$recipes/train_recipe.json" \
       --output_dir "$output" --overwrite_output_dir False \
       --max_steps "$steps" --num_train_epochs 1 --block_size 4 --causal_attn False --attn_implementation sdpa \
