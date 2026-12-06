@@ -92,7 +92,8 @@ def diagnose(rows: list[dict], data: Path, output: Path, threshold: float) -> No
                                      "other_box_01": json.dumps(other["box_01"]) if other else "",
                                      "pair_iou": round(overlap, 4)})
 
-    lines = [f"V9 validation ({len(rows)} images, class-aware IoU >= {threshold:g})"]
+    model = rows[0].get("model", "V9")
+    lines = [f"{model} validation ({len(rows)} images, class-aware IoU >= {threshold:g})"]
     for cls in CLASSES:
         misses = {key: totals["FN", cls, key] for key in MISS_REASONS}
         false_positives = {key: totals["FP", cls, key] for key in FP_REASONS}
@@ -119,6 +120,6 @@ def diagnose(rows: list[dict], data: Path, output: Path, threshold: float) -> No
                 with Image.new("RGB", (2 * image.width, image.height)) as canvas:
                     with draw_panel(image, row["ground_truth"], "GT", colors=colors) as gt:
                         canvas.paste(gt, (0, 0))
-                    with draw_panel(image, row["predictions"], f"V9 | {reason}", colors=colors) as pred:
+                    with draw_panel(image, row["predictions"], f"{model} | {reason}", colors=colors) as pred:
                         canvas.paste(pred, (image.width, 0))
                     canvas.save(compare / f"{reason}_{Path(name).stem}.jpg", quality=90)

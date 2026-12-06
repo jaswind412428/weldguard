@@ -214,11 +214,12 @@ def run_predictions(data: Path, test: dict, variant: str, run: Path, export: dic
     return rows
 
 
-def summarize(data: Path, test: dict, results: dict, output: Path) -> None:
+def summarize(data: Path, test: dict, results: dict, output: Path,
+              prediction_files: list[Path]) -> None:
     from preview_locany_val import draw_panel
 
-    prediction_files = [str(output / variant / "predictions.jsonl") for variant in VARIANTS]
-    command = [sys.executable, "-X", "utf8", str(REPO / "scripts/evaluate_locany_predictions.py"), *prediction_files,
+    command = [sys.executable, "-X", "utf8", str(REPO / "scripts/evaluate_locany_predictions.py"),
+               *map(str, prediction_files),
                "--iou", str(IOU), "--precision-recall-only", "--classes", *CLASSES,
                "--output", str(output / "scores.csv")]
     report = subprocess.check_output(command, text=True, encoding="utf-8")
@@ -246,7 +247,7 @@ def summarize(data: Path, test: dict, results: dict, output: Path) -> None:
                 for variant, rows in results.items()}
     for name in sorted(random.Random(SEED).sample(list(test), 8)):
         boxes = [("GT", test[name]["ground_truth"]),
-                 *((variant.upper(), by_image[variant][name]) for variant in VARIANTS)]
+                 *((variant.upper(), by_image[variant][name]) for variant in results)]
         with Image.open(data / name) as source, source.convert("RGB") as image:
             width, height = image.size
             with Image.new("RGB", (width * len(boxes), height)) as panel:
@@ -262,36 +263,59 @@ def main() -> None:
     parser.add_argument("--runs", type=Path, default=REPO / "runs/vlm")
     parser.add_argument("--output", type=Path, help="Override the default output directory")
     parser.add_argument("--check", action="store_true", help="Check data provenance and model exports without inference")
-    parser.add_argument("--diagnose-validation", action="store_true",
-                        help="Use only V9 on the 326 validation images and classify errors")
+    evaluation = parser.add_mutually_exclusive_group()
+    evaluation.add_argument("--diagnose-validation", action="store_true",
+                            help="Use only V9 on the 326 validation images and classify errors")
+    evaluation.add_argument("--compare-loc-pilot", action="store_true",
+                            help="Compare matched V9 localization continuations on validation only")
     args = parser.parse_args()
-    split = "val" if args.diagnose_validation else "test"
-    variants = ("v9",) if args.diagnose_validation else VARIANTS
-    output_name = "locany_hwd_v9_val_diagnostics" if args.diagnose_validation else "locany_hwd_test"
+    split = "val" if args.diagnose_validation or args.compare_loc_pilot else "test"
     data = args.data.resolve()
-    output = (args.output or (REPO / "runs/vlm" / output_name)).resolve()
     summary = read_json(data / "summary.json")
+    prior_validation = args.runs / "locany_hwd_v9_val_diagnostics"
+    output_name = "locany_hwd_test"
+    summaries = {variant: summary for variant in VARIANTS}
+    if args.diagnose_validation:
+        output_name = prior_validation.name
+        summaries = {"v9": summary}
+    if args.compare_loc_pilot:
+        output_name = "locany_hwd_v9_loc_pilot_val"
+        pilot = read_json(data.parent / "hwd_loc_pilot/summary.json")
+        if pilot["signature"]["split_sha256"] != checksum(data / "split_manifest.json", "sha256"):
+            raise ValueError("The localization pilot used a different HWD split")
+        summaries = {"v9": summary, "v9-loc-control": pilot, "v9-loc-crop": pilot}
+    output = (args.output or (args.runs / output_name)).resolve()
     signature = summary["signature"]
     if (tuple(summary["classes"]) != CLASSES
             or signature["archive_md5"] != SOURCE_MD5
             or signature["script_sha256"] != checksum(REPO / "scripts/prepare_locany_v9_hwd.py", "sha256")):
         raise ValueError("Dataset does not match the locked HWD preparation and classes")
     targets = load_split(data, summary, split)
-    runs = {variant: args.runs / f"locany_hwd_{variant}" for variant in variants}
-    exports = {variant: training_export(run, summary, variant) for variant, run in runs.items()}
+    runs = {variant: args.runs / f"locany_hwd_{variant}" for variant in summaries}
+    exports = {variant: training_export(run, summaries[variant], variant) for variant, run in runs.items()}
+    if args.compare_loc_pilot and pilot["signature"]["base_export"] != exports["v9"]:
+        raise ValueError("The V9 export differs from the localization pilot starting weights")
     print(f"HWD {split}: {len(targets)} images, "
           f"{sum(len(row['ground_truth']) for row in targets.values())} original GT boxes")
     if args.check:
         return
     digest = checksum(data / "split_manifest.json", "sha256")
-    results = {variant: run_predictions(data, targets, variant, runs[variant], exports[variant], digest, output)
-               for variant in variants}
+    destinations = {variant: prior_validation if args.compare_loc_pilot and variant == "v9" else output
+                    for variant in summaries}
+    results = {variant: run_predictions(data, targets, variant, runs[variant], exports[variant], digest, dest)
+               for variant, dest in destinations.items()}
     if args.diagnose_validation:
         from diagnose_locany_hwd import diagnose
 
         diagnose(results["v9"], data, output, IOU)
     else:
-        summarize(data, targets, results, output)
+        summarize(data, targets, results, output,
+                  [dest / variant / "predictions.jsonl" for variant, dest in destinations.items()])
+        if args.compare_loc_pilot:
+            from diagnose_locany_hwd import diagnose
+
+            for variant in ("v9-loc-control", "v9-loc-crop"):
+                diagnose(results[variant], data, output / variant, IOU)
 
 
 if __name__ == "__main__":

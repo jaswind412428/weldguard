@@ -1,5 +1,7 @@
 """Run the V9 trainer with independent SDPA calls for packed MoonViT images."""
 
+import os
+
 import torch
 from torch.distributed.elastic.multiprocessing.errors import record
 from torch.nn.functional import scaled_dot_product_attention
@@ -34,7 +36,10 @@ def main():
         raise RuntimeError("V9 expected the NVIDIA MoonViT SDPA implementation")
     modeling_vit.VL_VISION_ATTENTION_FUNCTIONS["sdpa"] = imagewise_sdpa
 
-    from eaglevl.train.locany_v7_eval_stream import main as train
+    if os.environ.get("WELDGUARD_V9_LOC_PILOT") == "1":
+        from eaglevl.train.locany_v9_loc_eval_stream import main as train
+    else:
+        from eaglevl.train.locany_v7_eval_stream import main as train
 
     print("V9 MoonViT SDPA: independent attention per image", flush=True)
     train()

@@ -144,7 +144,7 @@ logger.info("Continuing {model_version} from the restored LLM adapter with a fre
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--show-hash", action="store_true")
-    parser.add_argument("--continue-llm-lora", nargs="?", const="v8-n2", choices=("v8-n2", "v7-g"))
+    parser.add_argument("--continue-llm-lora", nargs="?", const="v8-n2", choices=("v8-n2", "v7-g", "v9-loc"))
     args = parser.parse_args()
     original = SOURCE.read_text(encoding="utf-8")
     modified = original
@@ -161,6 +161,13 @@ def main() -> None:
     elif args.continue_llm_lora == "v7-g":
         target = TARGET.with_name("locany_v7_g_pore_eval_stream.py")
         modified = use_existing_llm_adapter(modified, "V7-G")
+    elif args.continue_llm_lora == "v9-loc":
+        target = TARGET.with_name("locany_v9_loc_eval_stream.py")
+        modified = use_existing_llm_adapter(modified, "V9")
+        # Keep each record in its own step so shorter crops cannot increase exposures.
+        modified = replace_once(modified,
+            "            remaining_space = self.max_num_tokens - current_len\n",
+            "            remaining_space = self.max_num_tokens if current_batch is None else 0\n")
     digest = hashlib.sha256(original.encode("utf-8")).hexdigest()
     if target.exists() and target.read_text(encoding="utf-8") != modified:
         raise FileExistsError(f"A different trainer already exists: {target}")

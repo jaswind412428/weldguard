@@ -4,11 +4,13 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo"
+pilot=0
 case "${1:-all}" in
   all) variants=(v9 v9-g v9-n) ;;
   v9|v9-g|v9-n) variants=("$1") ;;
+  loc-pilot) pilot=1; variants=(v9-loc-control v9-loc-crop) ;;
   --prepare-only) variants=() ;;
-  *) echo 'Usage: bash scripts/run_locany_v9_hwd.sh [all|v9|v9-g|v9-n|--prepare-only]' >&2; exit 2 ;;
+  *) echo 'Usage: bash scripts/run_locany_v9_hwd.sh [all|v9|v9-g|v9-n|loc-pilot|--prepare-only]' >&2; exit 2 ;;
 esac
 python="${V9_PYTHON:-$repo/.venv-vlm/bin/python}"
 data="$repo/datasets/v9/hwd_811"
@@ -56,13 +58,34 @@ if (( ! ${#variants[@]} )); then
   exit 0
 fi
 
+trainer_args=(--show-hash)
+learning_rate=5e-5
+buffer=4
+fixed_validation=""
+layout="pack target $pack_limit"
+export WELDGUARD_V9_LOC_PILOT="$pilot"
+if (( pilot )); then
+  "$python" scripts/prepare_locany_v9_loc_pilot.py
+  model="$repo/runs/vlm/locany_hwd_v9"
+  fixed_validation="$data/v9/val_recipe.json"
+  data="$repo/datasets/v9/hwd_loc_pilot"
+  trainer_args+=(--continue-llm-lora v9-loc)
+  learning_rate=2e-5
+  buffer=1
+  pack_limit="$limit"
+  layout="one image per step"
+fi
 cd "$eagle"
 export PYTHONPATH="$eagle${PYTHONPATH:+:$PYTHONPATH}"
-"$python" "$repo/scripts/make_locany_v7_eval_trainer.py" --show-hash
+"$python" "$repo/scripts/make_locany_v7_eval_trainer.py" "${trainer_args[@]}"
 
 for variant in "${variants[@]}"; do
   recipes="$data/$variant"
   output="$repo/runs/vlm/locany_hwd_$variant"
+  if [[ -f "$output/data_summary.json" ]] && ! cmp -s "$output/data_summary.json" "$data/summary.json"; then
+    echo "Existing run uses different training data: $output" >&2
+    exit 1
+  fi
   if [[ -f "$output/done.txt" && -f "$output/loss_summary.json" ]]; then
     echo "Already completed: $output"
     continue
@@ -71,13 +94,18 @@ for variant in "${variants[@]}"; do
     mkdir -p "$output"
     steps="$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["recipes"][sys.argv[2]]["train"]["rows"])' "$data/summary.json" "$variant")"
     interval=$(( (steps + 2) / 3 ))
-    "$python" "$repo/scripts/preflight_locany_v7.py" --variant "$variant" \
+    check_variant="$variant"
+    if (( pilot )); then
+      interval=$(( steps / 2 ))
+      check_variant=v9
+    fi
+    export WELDGUARD_V7_VAL_RECIPE="${fixed_validation:-$recipes/val_recipe.json}"
+    "$python" "$repo/scripts/preflight_locany_v7.py" --variant "$check_variant" \
       --recipe "$recipes/train_recipe.json" --max-tokens "$limit" --model "$model" 2>&1 | tee -a "$output/preflight.log"
-    "$python" "$repo/scripts/preflight_locany_v7.py" --variant "$variant" \
-      --recipe "$recipes/val_recipe.json" --max-tokens "$limit" --model "$model" 2>&1 | tee -a "$output/preflight.log"
+    "$python" "$repo/scripts/preflight_locany_v7.py" --variant "$check_variant" \
+      --recipe "$WELDGUARD_V7_VAL_RECIPE" --max-tokens "$limit" --model "$model" 2>&1 | tee -a "$output/preflight.log"
     cp "$data/summary.json" "$output/data_summary.json"
-    export WELDGUARD_V7_VAL_RECIPE="$recipes/val_recipe.json"
-    echo "Training ${variant^^}: $steps scheduled updates, validation every $interval steps, pack target $pack_limit, gradient checkpointing enabled" | tee -a "$output/train.log"
+    echo "Training ${variant^^}: $steps scheduled updates, validation every $interval steps, $layout, gradient checkpointing enabled" | tee -a "$output/train.log"
     LAUNCHER=pytorch "$python" -m torch.distributed.run --standalone --nproc_per_node=1 \
       "$repo/scripts/train_locany_v9_worker.py" \
       --model_name_or_path "$model" --meta_path "$recipes/train_recipe.json" \
@@ -85,7 +113,7 @@ for variant in "${variants[@]}"; do
       --max_steps "$steps" --num_train_epochs 1 --block_size 4 --causal_attn False --attn_implementation sdpa \
       --freeze_llm True --freeze_backbone True --freeze_mlp False --use_llm_lora 8 --use_backbone_lora 0 \
       --vision_select_layer -1 --per_device_train_batch_size 1 --per_device_eval_batch_size 1 \
-      --gradient_accumulation_steps 1 --learning_rate 5e-5 --lr_scheduler_type linear \
+      --gradient_accumulation_steps 1 --learning_rate "$learning_rate" --lr_scheduler_type linear \
       --warmup_steps 0 --warmup_ratio 0 --weight_decay 0 --max_grad_norm 1 \
       --optim adamw_torch_fused --adam_beta1 0.9 --adam_beta2 0.999 --adam_epsilon 1e-8 \
       --save_strategy steps --save_steps "$interval" --save_total_limit 3 \
@@ -94,9 +122,14 @@ for variant in "${variants[@]}"; do
       --prediction_loss_only True --eval_accumulation_steps 1 --logging_steps 10 --remove_unused_columns False \
       --bf16 True --fp16 False --seed 42 --dataloader_num_workers 0 --group_by_length False \
       --gradient_checkpointing False --grad_checkpoint True --max_seq_length "$limit" \
-      --max_num_tokens_per_sample "$limit" --max_num_tokens "$pack_limit" --packing_buffer_size 4 --do_train True \
+      --max_num_tokens_per_sample "$limit" --max_num_tokens "$pack_limit" --packing_buffer_size "$buffer" --do_train True \
       --deepspeed deepspeed_configs/zero_stage2_config.json --report_to none --run_name "${variant^^}" \
       2>&1 | tee -a "$output/train.log"
   fi
   "$python" "$repo/scripts/summarize_locany_v7_loss.py" --run "$output"
 done
+
+if (( pilot )); then
+  cd "$repo"
+  "$python" scripts/evaluate_locany_v9_hwd.py --compare-loc-pilot
+fi
