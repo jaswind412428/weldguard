@@ -54,7 +54,8 @@ def ground_truth(label_path: Path) -> list[dict]:
     return result
 
 
-def parse_predictions(answer: str, localization_only: bool = False) -> tuple[list[dict], int]:
+def parse_predictions(answer: str, localization_only: bool = False,
+                      classes: tuple[str, ...] = tuple(COLORS)) -> tuple[list[dict], int]:
     predictions = []
     rejected = 0
     current_class = None
@@ -64,7 +65,7 @@ def parse_predictions(answer: str, localization_only: bool = False) -> tuple[lis
             continue
         coordinates = list(map(int, match.groups()[1:]))
         if (
-            (not localization_only and current_class not in COLORS)
+            (not localization_only and current_class not in classes)
             or any(value > 1000 for value in coordinates)
             or coordinates[0] >= coordinates[2]
             or coordinates[1] >= coordinates[3]
@@ -100,7 +101,9 @@ def choose_images(image_dir: Path, label_dir: Path, limit: int) -> list[Path]:
     return chosen[:limit]
 
 
-def draw_panel(image: Image.Image, boxes: list[dict], title: str) -> Image.Image:
+def draw_panel(image: Image.Image, boxes: list[dict], title: str,
+               colors: dict[str, str] | None = None) -> Image.Image:
+    palette = COLORS if colors is None else colors
     panel = image.copy()
     draw = ImageDraw.Draw(panel)
     width, height = panel.size
@@ -108,7 +111,7 @@ def draw_panel(image: Image.Image, boxes: list[dict], title: str) -> Image.Image
     for item in boxes:
         x1, y1, x2, y2 = item["box_01"]
         box = (round(x1 * width), round(y1 * height), round(x2 * width), round(y2 * height))
-        color = COLORS.get(item["class"], "#ff4040")
+        color = palette.get(item["class"], "#ff4040")
         draw.rectangle(box, outline=color, width=stroke)
         draw.text((box[0], max(0, box[1] - 12)), item["class"], fill=color)
     draw.rectangle((0, 0, min(width, 290), 25), fill="black")

@@ -69,11 +69,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="Optional CSV summary path")
     parser.add_argument("--precision-recall-only", action="store_true",
                         help="Omit F1 from the printed and CSV results")
+    parser.add_argument("--classes", nargs="+", default=CLASSES,
+                        help="Ordered class labels to report, defaulting to LoHi-WELD")
     parser.add_argument("--localization-only", action="store_true",
                         help="Report only the class-agnostic localization row")
     args = parser.parse_args()
     if not 0 < args.iou <= 1:
         parser.error("--iou must be in (0, 1]")
+    if len(set(args.classes)) != len(args.classes) or {"all", "all_no_class"} & set(args.classes):
+        parser.error("--classes must contain distinct non-summary labels")
 
     rows: list[dict] = []
     expected_images: set[str] | None = None
@@ -104,7 +108,7 @@ def main() -> None:
                 parser.error(f"Mixed generation settings in {source}")
         print(f"\n{model} ({len(records)} images, IoU >= {args.iou:g})")
         categories = (("all_no_class",) if args.localization_only else
-                      (*CLASSES, "all", "all_no_class") if args.include_class_agnostic else (*CLASSES, "all"))
+                      (*args.classes, "all", "all_no_class") if args.include_class_agnostic else (*args.classes, "all"))
         for category in categories:
             total = [0, 0, 0]
             for record in records:
