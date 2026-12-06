@@ -25,8 +25,8 @@ def iou(a: list[float], b: list[float]) -> float:
     return intersection / union if union else 0.0
 
 
-def count_matches(truth: list[dict], predictions: list[dict], threshold: float,
-                  ignore_class: bool = False) -> tuple[int, int, int]:
+def match_boxes(truth: list[dict], predictions: list[dict], threshold: float,
+                ignore_class: bool = False) -> dict[int, int]:
     # Maximum cardinality bipartite matching, so overlapping predictions cannot
     # claim the same ground-truth box twice.
     edges = [
@@ -49,7 +49,12 @@ def count_matches(truth: list[dict], predictions: list[dict], threshold: float,
 
     for index in range(len(predictions)):
         assign(index, set())
-    tp = len(claimed_by)
+    return claimed_by
+
+
+def count_matches(truth: list[dict], predictions: list[dict], threshold: float,
+                  ignore_class: bool = False) -> tuple[int, int, int]:
+    tp = len(match_boxes(truth, predictions, threshold, ignore_class))
     return tp, len(predictions) - tp, len(truth) - tp
 
 

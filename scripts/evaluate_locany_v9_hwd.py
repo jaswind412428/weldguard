@@ -41,7 +41,7 @@ def data_file(data: Path, name: str) -> Path:
     return path
 
 
-def load_test(data: Path, summary: dict) -> dict:
+def load_split(data: Path, summary: dict, split: str) -> dict:
     rows = read_json(data / "split_manifest.json")
     by_image = {row["image"]: row for row in rows}
     groups = {split: {row["group"] for row in rows if row["split"] == split}
@@ -50,9 +50,10 @@ def load_test(data: Path, summary: dict) -> dict:
         raise ValueError("HWD manifest has duplicate images")
     if sum(map(len, groups.values())) != len(set().union(*groups.values())):
         raise ValueError("HWD train, validation and test groups overlap")
-    test = {name: row for name, row in by_image.items() if row["split"] == "test"}
-    if len(test) != 327 or summary["splits"]["test"]["images"] != 327:
-        raise ValueError(f"Expected 327 locked HWD test images, found {len(test)}")
+    targets = {name: row for name, row in by_image.items() if row["split"] == split}
+    expected = {"test": 327, "val": 326}[split]
+    if len(targets) != expected or summary["splits"][split]["images"] != expected:
+        raise ValueError(f"Expected {expected} locked HWD {split} images, found {len(targets)}")
 
     archive_path = data.parent / "raw/HWDD.zip"
     if checksum(archive_path) != SOURCE_MD5:
@@ -60,7 +61,7 @@ def load_test(data: Path, summary: dict) -> dict:
     class_counts = Counter()
     with ZipFile(archive_path) as archive:
         names = set(archive.namelist())
-        for name, row in test.items():
+        for name, row in targets.items():
             data_file(data, name)
             path = PurePosixPath(row["original"])
             label = path.parent.parent / "labels" / path.with_suffix(".txt").name
@@ -70,11 +71,11 @@ def load_test(data: Path, summary: dict) -> dict:
             quantized = sorted(((cls, *(round(coord * 1000) for coord in box)) for cls, *box in raw),
                                key=lambda box: (*box[1:], box[0]))
             if crossings or degenerate or [list(box) for box in quantized] != row["boxes"]:
-                raise ValueError(f"Test GT differs from the HWD split manifest: {name}")
+                raise ValueError(f"GT differs from the HWD split manifest: {name}")
             row["ground_truth"] = [{"class": CLASSES[cls], "box_01": box} for cls, *box in raw]
             class_counts.update(item["class"] for item in row["ground_truth"])
             if set(row["crop_references"]) != set(CLASSES):
-                raise ValueError(f"Test row lacks a planned class crop: {name}")
+                raise ValueError(f"Row lacks a planned class crop: {name}")
             references = [(None, row["boxed_reference"]), *row["crop_references"].items()]
             for category, ref in references:
                 source = by_image.get(ref["source"])
@@ -84,9 +85,9 @@ def load_test(data: Path, summary: dict) -> dict:
                 if category is not None and CLASSES.index(category) not in {box[0] for box in source["boxes"]}:
                     raise ValueError(f"Reference for {name} has no {category} label")
                 data_file(data, ref["image"])
-    if class_counts != summary["splits"]["test"]["boxes"]:
-        raise ValueError(f"Test GT class counts differ from the data summary: {class_counts}")
-    return test
+    if class_counts != summary["splits"][split]["boxes"]:
+        raise ValueError(f"GT class counts differ from the data summary: {class_counts}")
+    return targets
 
 
 def training_export(run: Path, summary: dict, variant: str) -> dict:
@@ -259,26 +260,38 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=REPO / "datasets/v9/hwd_811")
     parser.add_argument("--runs", type=Path, default=REPO / "runs/vlm")
-    parser.add_argument("--output", type=Path, default=REPO / "runs/vlm/locany_hwd_test")
+    parser.add_argument("--output", type=Path, help="Override the default output directory")
     parser.add_argument("--check", action="store_true", help="Check data provenance and model exports without inference")
+    parser.add_argument("--diagnose-validation", action="store_true",
+                        help="Use only V9 on the 326 validation images and classify errors")
     args = parser.parse_args()
-    data, output = args.data.resolve(), args.output.resolve()
+    split = "val" if args.diagnose_validation else "test"
+    variants = ("v9",) if args.diagnose_validation else VARIANTS
+    output_name = "locany_hwd_v9_val_diagnostics" if args.diagnose_validation else "locany_hwd_test"
+    data = args.data.resolve()
+    output = (args.output or (REPO / "runs/vlm" / output_name)).resolve()
     summary = read_json(data / "summary.json")
     signature = summary["signature"]
     if (tuple(summary["classes"]) != CLASSES
             or signature["archive_md5"] != SOURCE_MD5
             or signature["script_sha256"] != checksum(REPO / "scripts/prepare_locany_v9_hwd.py", "sha256")):
-        raise ValueError("Test dataset does not match the locked HWD preparation and classes")
-    test = load_test(data, summary)
-    runs = {variant: args.runs / f"locany_hwd_{variant}" for variant in VARIANTS}
+        raise ValueError("Dataset does not match the locked HWD preparation and classes")
+    targets = load_split(data, summary, split)
+    runs = {variant: args.runs / f"locany_hwd_{variant}" for variant in variants}
     exports = {variant: training_export(run, summary, variant) for variant, run in runs.items()}
-    print(f"HWD test: {len(test)} images, {sum(len(row['ground_truth']) for row in test.values())} original GT boxes")
+    print(f"HWD {split}: {len(targets)} images, "
+          f"{sum(len(row['ground_truth']) for row in targets.values())} original GT boxes")
     if args.check:
         return
     digest = checksum(data / "split_manifest.json", "sha256")
-    results = {variant: run_predictions(data, test, variant, runs[variant], exports[variant], digest, output)
-               for variant in VARIANTS}
-    summarize(data, test, results, output)
+    results = {variant: run_predictions(data, targets, variant, runs[variant], exports[variant], digest, output)
+               for variant in variants}
+    if args.diagnose_validation:
+        from diagnose_locany_hwd import diagnose
+
+        diagnose(results["v9"], data, output, IOU)
+    else:
+        summarize(data, targets, results, output)
 
 
 if __name__ == "__main__":
