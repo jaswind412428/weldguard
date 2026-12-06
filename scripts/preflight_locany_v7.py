@@ -74,9 +74,9 @@ def main() -> None:
         sample = dataset.get_targets_flag_with_mtp(ids)
         length = int(sample["input_ids"].numel())
         if length > longest[0]:
-            longest = (length, str(row["image"]))
+            longest = (length, str(media))
         if length > args.max_tokens:
-            oversize.append((str(row["image"]), length))
+            oversize.append((str(media), length))
         if (index + 1) % 100 == 0:
             print(f"Checked {index + 1}/{len(rows)}", flush=True)
     print(f"Checked {len(rows)} samples, image counts={dict(counts)}, longest={longest}")
