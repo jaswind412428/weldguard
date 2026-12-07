@@ -5,12 +5,15 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo"
 pilot=0
+surface=0
 case "${1:-all}" in
   all) variants=(v9 v9-g v9-n) ;;
   v9|v9-g|v9-n) variants=("$1") ;;
   loc-pilot) pilot=1; variants=(v9-loc-control v9-loc-crop) ;;
+  surface-mine) surface=1; variants=() ;;
+  surface-pilot) pilot=1; surface=1; variants=(v9-surface-control v9-surface-2x) ;;
   --prepare-only) variants=() ;;
-  *) echo 'Usage: bash scripts/run_locany_v9_hwd.sh [all|v9|v9-g|v9-n|loc-pilot|--prepare-only]' >&2; exit 2 ;;
+  *) echo 'Usage: bash scripts/run_locany_v9_hwd.sh [all|v9|v9-g|v9-n|loc-pilot|surface-mine|surface-pilot|--prepare-only]' >&2; exit 2 ;;
 esac
 python="${V9_PYTHON:-$repo/.venv-vlm/bin/python}"
 data="$repo/datasets/v9/hwd_811"
@@ -55,6 +58,10 @@ PY
 fi
 "$python" scripts/prepare_locany_v9_hwd.py
 if (( ! ${#variants[@]} )); then
+  if (( surface )); then
+    "$python" scripts/prepare_locany_v9_surface_pilot.py mine
+    "$python" scripts/prepare_locany_v9_surface_pilot.py render
+  fi
   exit 0
 fi
 
@@ -65,10 +72,15 @@ fixed_validation=""
 layout="pack target $pack_limit"
 export WELDGUARD_V9_LOC_PILOT="$pilot"
 if (( pilot )); then
-  "$python" scripts/prepare_locany_v9_loc_pilot.py
   model="$repo/runs/vlm/locany_hwd_v9"
   fixed_validation="$data/v9/val_recipe.json"
-  data="$repo/datasets/v9/hwd_loc_pilot"
+  if (( surface )); then
+    "$python" scripts/prepare_locany_v9_surface_pilot.py prepare
+    data="$repo/datasets/v9/hwd_surface_pilot"
+  else
+    "$python" scripts/prepare_locany_v9_loc_pilot.py
+    data="$repo/datasets/v9/hwd_loc_pilot"
+  fi
   trainer_args+=(--continue-llm-lora v9-loc)
   learning_rate=2e-5
   buffer=1
@@ -131,5 +143,9 @@ done
 
 if (( pilot )); then
   cd "$repo"
-  "$python" scripts/evaluate_locany_v9_hwd.py --compare-loc-pilot
+  if (( surface )); then
+    "$python" scripts/evaluate_locany_v9_hwd.py --compare-surface-pilot
+  else
+    "$python" scripts/evaluate_locany_v9_hwd.py --compare-loc-pilot
+  fi
 fi

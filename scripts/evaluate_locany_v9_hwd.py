@@ -1,4 +1,4 @@
-"""Compare the three trained V9 variants on the fixed HWD test split."""
+"""Evaluate V9 checkpoints on the fixed HWD test or validation split."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def load_split(data: Path, summary: dict, split: str) -> dict:
     if sum(map(len, groups.values())) != len(set().union(*groups.values())):
         raise ValueError("HWD train, validation and test groups overlap")
     targets = {name: row for name, row in by_image.items() if row["split"] == split}
-    expected = {"test": 327, "val": 326}[split]
+    expected = {"train": 2608, "val": 326, "test": 327}[split]
     if len(targets) != expected or summary["splits"][split]["images"] != expected:
         raise ValueError(f"Expected {expected} locked HWD {split} images, found {len(targets)}")
 
@@ -74,6 +74,8 @@ def load_split(data: Path, summary: dict, split: str) -> dict:
                 raise ValueError(f"GT differs from the HWD split manifest: {name}")
             row["ground_truth"] = [{"class": CLASSES[cls], "box_01": box} for cls, *box in raw]
             class_counts.update(item["class"] for item in row["ground_truth"])
+            if split == "train":
+                continue
             if set(row["crop_references"]) != set(CLASSES):
                 raise ValueError(f"Row lacks a planned class crop: {name}")
             references = [(None, row["boxed_reference"]), *row["crop_references"].items()]
@@ -127,7 +129,7 @@ def query_references(variant: str, row: dict) -> dict:
 
 
 def run_predictions(data: Path, test: dict, variant: str, run: Path, export: dict,
-                    split_digest: str, output: Path) -> list[dict]:
+                    split_digest: str, output: Path, *, train_selection: str | None = None) -> list[dict]:
     dest = output / variant
     dest.mkdir(parents=True, exist_ok=True)
     record_path = dest / "predictions.jsonl"
@@ -136,6 +138,8 @@ def run_predictions(data: Path, test: dict, variant: str, run: Path, export: dic
                 "preparation_script_sha256": checksum(REPO / "scripts/prepare_locany_v9_hwd.py", "sha256"),
                 "generation": {**GENERATION, "seed": SEED},
                 "queries_per_image": len(CLASSES) if variant == "v9-n" else 1}
+    if train_selection is not None:
+        metadata["train_selection_sha256"] = train_selection
     if meta_path.is_file() and read_json(meta_path) != metadata:
         raise ValueError(f"Existing predictions used different settings: {dest}")
     if record_path.is_file() and not meta_path.is_file():
@@ -268,8 +272,11 @@ def main() -> None:
                             help="Use only V9 on the 326 validation images and classify errors")
     evaluation.add_argument("--compare-loc-pilot", action="store_true",
                             help="Compare matched V9 localization continuations on validation only")
+    evaluation.add_argument("--compare-surface-pilot", action="store_true",
+                            help="Compare matched V9 surface-error continuations on validation only")
     args = parser.parse_args()
-    split = "val" if args.diagnose_validation or args.compare_loc_pilot else "test"
+    compare_pilot = args.compare_loc_pilot or args.compare_surface_pilot
+    split = "val" if args.diagnose_validation or compare_pilot else "test"
     data = args.data.resolve()
     summary = read_json(data / "summary.json")
     prior_validation = args.runs / "locany_hwd_v9_val_diagnostics"
@@ -281,9 +288,16 @@ def main() -> None:
     if args.compare_loc_pilot:
         output_name = "locany_hwd_v9_loc_pilot_val"
         pilot = read_json(data.parent / "hwd_loc_pilot/summary.json")
-        if pilot["signature"]["split_sha256"] != checksum(data / "split_manifest.json", "sha256"):
-            raise ValueError("The localization pilot used a different HWD split")
         summaries = {"v9": summary, "v9-loc-control": pilot, "v9-loc-crop": pilot}
+    if args.compare_surface_pilot:
+        from prepare_locany_v9_surface_pilot import ARMS
+
+        output_name = "locany_hwd_v9_surface_pilot_val"
+        pilot = read_json(data.parent / "hwd_surface_pilot/summary.json")
+        summaries = {"v9": summary, **dict.fromkeys(ARMS, pilot)}
+    if compare_pilot:
+        if pilot["signature"]["split_sha256"] != checksum(data / "split_manifest.json", "sha256"):
+            raise ValueError("The pilot used a different HWD split")
     output = (args.output or (args.runs / output_name)).resolve()
     signature = summary["signature"]
     if (tuple(summary["classes"]) != CLASSES
@@ -293,14 +307,14 @@ def main() -> None:
     targets = load_split(data, summary, split)
     runs = {variant: args.runs / f"locany_hwd_{variant}" for variant in summaries}
     exports = {variant: training_export(run, summaries[variant], variant) for variant, run in runs.items()}
-    if args.compare_loc_pilot and pilot["signature"]["base_export"] != exports["v9"]:
-        raise ValueError("The V9 export differs from the localization pilot starting weights")
+    if compare_pilot and pilot["signature"]["base_export"] != exports["v9"]:
+        raise ValueError("The V9 export differs from the pilot starting weights")
     print(f"HWD {split}: {len(targets)} images, "
           f"{sum(len(row['ground_truth']) for row in targets.values())} original GT boxes")
     if args.check:
         return
     digest = checksum(data / "split_manifest.json", "sha256")
-    destinations = {variant: prior_validation if args.compare_loc_pilot and variant == "v9" else output
+    destinations = {variant: prior_validation if compare_pilot and variant == "v9" else output
                     for variant in summaries}
     results = {variant: run_predictions(data, targets, variant, runs[variant], exports[variant], digest, dest)
                for variant, dest in destinations.items()}
@@ -311,10 +325,10 @@ def main() -> None:
     else:
         summarize(data, targets, results, output,
                   [dest / variant / "predictions.jsonl" for variant, dest in destinations.items()])
-        if args.compare_loc_pilot:
+        if compare_pilot:
             from diagnose_locany_hwd import diagnose
 
-            for variant in ("v9-loc-control", "v9-loc-crop"):
+            for variant in (name for name in results if name != "v9"):
                 diagnose(results[variant], data, output / variant, IOU)
 
 
