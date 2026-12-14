@@ -1,0 +1,11 @@
+model,source,images,class,iou,tp,fp,fn,precision,recall,f1
+runs/vlm/locany_fold0_train653_v2,runs/vlm/locany_fold0_v2_test_slow/predictions.jsonl,205,pore,0.5,17,168,69,0.0918918918918919,0.19767441860465115,0.12546125461254612
+runs/vlm/locany_fold0_train653_v2,runs/vlm/locany_fold0_v2_test_slow/predictions.jsonl,205,deposit,0.5,111,127,279,0.46638655462184875,0.2846153846153846,0.3535031847133758
+runs/vlm/locany_fold0_train653_v2,runs/vlm/locany_fold0_v2_test_slow/predictions.jsonl,205,discontinuity,0.5,314,274,282,0.5340136054421769,0.5268456375838926,0.5304054054054054
+runs/vlm/locany_fold0_train653_v2,runs/vlm/locany_fold0_v2_test_slow/predictions.jsonl,205,stain,0.5,310,642,546,0.32563025210084034,0.3621495327102804,0.34292035398230086
+runs/vlm/locany_fold0_train653_v2,runs/vlm/locany_fold0_v2_test_slow/predictions.jsonl,205,all,0.5,752,1211,1176,0.38308711156393277,0.3900414937759336,0.38653302492932406
+nvidia/LocateAnything-3B,runs/vlm/locany_base_closeout_same205/predictions.jsonl,205,pore,0.5,21,459,65,0.04375,0.2441860465116279,0.07420494699646643
+nvidia/LocateAnything-3B,runs/vlm/locany_base_closeout_same205/predictions.jsonl,205,deposit,0.5,3,201,387,0.014705882352941176,0.007692307692307693,0.010101010101010102
+nvidia/LocateAnything-3B,runs/vlm/locany_base_closeout_same205/predictions.jsonl,205,discontinuity,0.5,10,272,586,0.03546099290780142,0.016778523489932886,0.022779043280182234
+nvidia/LocateAnything-3B,runs/vlm/locany_base_closeout_same205/predictions.jsonl,205,stain,0.5,21,204,835,0.09333333333333334,0.02453271028037383,0.03885291396854764
+nvidia/LocateAnything-3B,runs/vlm/locany_base_closeout_same205/predictions.jsonl,205,all,0.5,55,1136,1873,0.04617968094038623,0.028526970954356846,0.03526771401090093
